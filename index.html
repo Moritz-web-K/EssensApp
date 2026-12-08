@@ -415,6 +415,9 @@ mark { background: none; color: var(--color-accent-700); font-weight: 700; }
 .daycard .dow { font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--color-neutral-600); }
 .daycard .dom { font-family: var(--font-heading); font-size: 28px; line-height: 1.05; margin-top: 2px; }
 .daycard .dish { font-family: var(--font-heading); font-size: 17px; line-height: 1.2; margin-top: 14px; flex: 1; }
+/* "Ausgewählt von …" under a dish */
+.chosenby { display: block; font-family: var(--font-body); font-size: 12.5px; color: var(--color-neutral-700); margin-top: 4px; }
+.daycard .chosenby { font-size: 11.5px; color: var(--color-neutral-600); margin-top: 3px; }
 .thinbar { margin-top: 8px; height: 7px; border-radius: 999px; background: var(--color-neutral-300); overflow: hidden; }
 .thinbar span { display: block; height: 100%; }
 .smallpair { display: flex; gap: 7px; margin-top: 14px; }
@@ -587,6 +590,7 @@ const state = {
   toast: null,
   people: [],
   meals: {},              // { "2026-09-05": "Lasagne" }
+  mealSetBy: {},          // { "2026-09-05": personId } — who chose that day's dish (if known)
   answers: {},            // { "2026-09-05": { personId: true } }
   costs: {},               // { "2026-09-05": 32.5 } — what that day's meal cost
   balances: [],            // [{ id, name, balance }] — running Kasse total per person
@@ -827,7 +831,8 @@ async function refresh() {
   try {
     const [people, meals, answers, absences, settings, dishHistory, costs, balances, allDishCosts, last30, dishVotes, dishOverrides, generalCosts, payments, moneyLog, nights, night30] = await Promise.all([
       client.from("people").select("id,name,active,is_chef,is_manager").eq("active", true).order("name"),
-      client.from("meals").select("day,dish").in("day", days),
+      // "*" so this keeps working whether or not the set_by column exists yet
+      client.from("meals").select("*").in("day", days),
       client.from("answers").select("day,person_id,eating").in("day", days),
       client.from("absences").select("id,person_id,from_day,to_day"),
       client.from("settings").select("cutoff,tz").maybeSingle(),
@@ -854,7 +859,11 @@ async function refresh() {
     if (settings && settings.data) state.settings = settings.data;
 
     state.meals = {};
-    (meals.data || []).forEach(m => { state.meals[m.day] = m.dish; });
+    state.mealSetBy = {};
+    (meals.data || []).forEach(m => {
+      state.meals[m.day] = m.dish;
+      if (m.set_by) state.mealSetBy[m.day] = m.set_by;
+    });
 
     state.answers = {};
     (answers.data || []).forEach(a => {
@@ -1033,7 +1042,7 @@ async function saveDish(day, dish) {
   if (!dish) { render(); return; }
   try {
     const { error } = await client.from("meals")
-      .upsert({ day, dish, team_id: state.teamId }, { onConflict: "team_id,day" });
+      .upsert({ day, dish, team_id: state.teamId, set_by: state.me }, { onConflict: "team_id,day" });
     if (error) throw error;
     // Planning a dish "spends" its wishes — it drops off the Wünsche list
     // until people wish for it again, under every spelling merged into it.
@@ -1302,6 +1311,16 @@ async function changePin(oldPin, newPin, newPin2) {
     render();
     flash("PIN geändert");
   } catch (e) { dialogFail(e); }
+}
+
+// Who chose that day's dish: "dir" for yourself, their name otherwise, or ""
+// if it's not known (dishes set before this was recorded, or someone removed).
+function chosenBy(day) {
+  const id = state.mealSetBy[day];
+  if (!id || !state.meals[day]) return "";
+  if (id === state.me) return "dir";
+  const p = state.people.find(x => x.id === id);
+  return p ? p.name : "";
 }
 
 const shortDay = day => new Date(day + "T12:00:00")
@@ -1909,6 +1928,7 @@ function todayTab() {
       <div class="dishcard" style="margin-top:22px">
         <div class="label">${isRealToday ? "Heutiges Gericht" : "Gericht"}</div>
         <div class="h2" style="margin-top:6px">${esc(state.meals[viewedDay] || "Noch kein Gericht festgelegt")}</div>
+        ${chosenBy(viewedDay) ? `<span class="chosenby">Ausgewählt von <strong>${esc(chosenBy(viewedDay))}</strong></span>` : ""}
         <div style="display:flex;align-items:center;gap:14px;margin-top:8px;flex-wrap:wrap">
           <button class="linkbtn" data-act="openDish" data-arg="${viewedDay}"
             style="font-family:var(--font-heading);font-size:13px">${isRealToday ? "Heutiges Gericht ändern" : "Gericht ändern"}</button>
@@ -2105,7 +2125,8 @@ function weekTab() {
     const isToday = day === today;
     const sugg = suggestionFor[day];
     const middle = state.meals[day]
-      ? `<div class="dish">${esc(state.meals[day])}</div>
+      ? `<div class="dish">${esc(state.meals[day])}${chosenBy(day)
+            ? `<span class="chosenby">von ${esc(chosenBy(day))}</span>` : ""}</div>
          <button class="linkbtn" data-act="openDish" data-arg="${day}" style="${linkStyle}">Gericht ändern</button>`
       : sugg
         ? `<div class="dish open">Noch offen</div>
